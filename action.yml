@@ -1,0 +1,30 @@
+name: Fork Branch Cleanup
+description: Delete branches in your forks after their pull requests are merged upstream.
+branding: {icon: git-merge, color: purple}
+inputs:
+  token:
+    description: Token with contents write access to your forks.
+    required: true
+  login:
+    description: GitHub user whose merged pull requests are checked.
+    default: ${{ github.repository_owner }}
+  only-repo:
+    description: Limit cleanup to one fork (owner/name). Empty means all forks.
+    default: ""
+  exclude:
+    description: Branch globs to keep, one per line.
+    default: ""
+  dry-run:
+    description: Only list branches. Set to "false" to delete.
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: '"$GITHUB_ACTION_PATH/cleanup.sh"'
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        LOGIN: ${{ inputs.login }}
+        ONLY_REPO: ${{ inputs.only-repo }}
+        EXCLUDE: ${{ inputs.exclude }}
+        DRY_RUN: ${{ inputs.dry-run }}
