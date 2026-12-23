@@ -5,17 +5,19 @@ set -euo pipefail
 DRY_RUN="${DRY_RUN:-true}"
 ONLY_REPO="${ONLY_REPO:-}"
 EXCLUDE="${EXCLUDE:-}"
+REQUIRE_SETTING="${REQUIRE_SETTING:-false}"
 SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
 ZERO_OID=0000000000000000000000000000000000000000
 
 case "$DRY_RUN" in true|false) ;; *) echo "dry-run must be true or false" >&2; exit 2 ;; esac
+case "$REQUIRE_SETTING" in true|false) ;; *) echo "require-setting must be true or false" >&2; exit 2 ;; esac
 LOGIN="${LOGIN:-$(gh api user --jq .login)}"
 
 # shellcheck disable=SC2016
 LIST_QUERY='query($login:String!,$endCursor:String){user(login:$login){pullRequests(first:50,after:$endCursor,states:MERGED){
   pageInfo{hasNextPage endCursor}
   nodes{url headRefName headRefOid headRef{target{oid}}
-    headRepository{id nameWithOwner isFork isArchived owner{login} defaultBranchRef{name}}}}}}'
+    headRepository{id nameWithOwner isFork isArchived deleteBranchOnMerge owner{login} defaultBranchRef{name}}}}}}'
 
 # shellcheck disable=SC2016
 CHECK_QUERY='query($id:ID!,$ref:String!,$branch:String!){node(id:$id){... on Repository{
@@ -37,7 +39,7 @@ CANDIDATES='[.[].data.user.pullRequests.nodes[]
   | select(.headRefName != .headRepository.defaultBranchRef.name)
   | select(.headRef.target.oid == .headRefOid)]
   | unique_by([.headRepository.id, .headRefName])[]
-  | [.headRepository.id, .headRepository.nameWithOwner, .headRefName, .headRefOid, .url] | @tsv'
+  | [.headRepository.id, .headRepository.nameWithOwner, .headRefName, .headRefOid, .url, .headRepository.deleteBranchOnMerge] | @tsv'
 
 is_excluded() {
   local pattern
@@ -77,8 +79,16 @@ report() { # result repo branch oid url
   printf '| %s | `%s:%s` | %s | `%s` |\n' "$1" "$2" "$3" "$5" "$restore" >> "$SUMMARY"
 }
 
-while IFS=$'\t' read -r id repo branch oid url <&3; do
+notified=""
+while IFS=$'\t' read -r id repo branch oid url setting <&3; do
   [[ -n "$id" ]] || continue
+  if [[ "$REQUIRE_SETTING" == true && "$setting" != true ]]; then
+    if [[ "$notified" != *" $repo "* ]]; then
+      notified+=" $repo "
+      echo "::notice title=Fork branch cleanup is off::To delete merged branches from $repo, turn on 'Automatically delete head branches' at https://github.com/$repo/settings"
+    fi
+    kept=$((kept + 1)); report "kept: setting is off" "$repo" "$branch" "$oid" "$url"; continue
+  fi
   if is_excluded "$branch"; then
     kept=$((kept + 1)); report "kept: excluded" "$repo" "$branch" "$oid" "$url"; continue
   fi

@@ -19,7 +19,7 @@ case "$args" in
       | if $a|contains("refs/heads/gone") then .ref=null else . end
       | {data:{node:.}}' ;;
   *pullRequests*)
-    jq -n 'def pr(b): {url:"u",headRefName:b,headRefOid:"aaa",headRef:{target:{oid:"aaa"}},headRepository:{id:"R",nameWithOwner:"me/f",isFork:true,isArchived:false,owner:{login:"Me"},defaultBranchRef:{name:"main"}}};
+    jq -n 'def pr(b): {url:"u",headRefName:b,headRefOid:"aaa",headRef:{target:{oid:"aaa"}},headRepository:{id:"R",nameWithOwner:"me/f",isFork:true,isArchived:false,deleteBranchOnMerge:(env.SETTING=="on"),owner:{login:"Me"},defaultBranchRef:{name:"main"}}};
       {data:{user:{pullRequests:{nodes:[
         pr("ok"), pr("ok"), pr("main"), pr("moved-late"), pr("protected"), pr("open-head"), pr("open-base"), pr("gone"), pr("keep/x"),
         (pr("reused")|.headRef.target.oid="ccc"), (pr("not-mine")|.headRepository.owner.login="other"),
@@ -48,5 +48,12 @@ grep -q 'failed: 1$' <<< "$out" || fail "failure count"
 
 reset; out=$(ONLY_REPO=me/other DRY_RUN=false ./cleanup.sh)
 [[ ! -s "$CALLS" ]] || fail "only-repo ignored"
+
+reset; out=$(REQUIRE_SETTING=true DRY_RUN=false ./cleanup.sh)
+[[ ! -s "$CALLS" ]] || fail "deleted from a fork with the setting off"
+[[ $(grep -c '^::notice.*https://github.com/me/f/settings' <<< "$out") -eq 1 ]] || fail "one notice per fork expected"
+reset; SETTING=on REQUIRE_SETTING=true DRY_RUN=false ./cleanup.sh > /dev/null
+grep -q 'refs/heads/ok ' "$CALLS" || fail "setting on must delete"
+if REQUIRE_SETTING=yes ./cleanup.sh 2>/dev/null; then fail "invalid require-setting accepted"; fi
 if DRY_RUN=no ./cleanup.sh 2>/dev/null; then fail "invalid dry-run accepted"; fi
 echo "all tests passed"

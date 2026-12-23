@@ -41,7 +41,36 @@ It only lists branches until you set `dry-run: "false"`. Check the job summary f
 | `login` | repository owner | User whose merged PRs are checked |
 | `only-repo` | all forks | Limit to one fork, `owner/name` |
 | `exclude` | none | Branch globs to keep, one per line |
+| `require-setting` | `"false"` | Set to `"true"` to skip forks that have not enabled "Automatically delete head branches", with a notice linking to the setting |
 | `dry-run` | `"true"` | Set to `"false"` to delete |
+
+## For upstream projects
+
+Contributors' forks inherit your workflows, so you can offer this to all of them. It runs in each fork with that fork's own token and does nothing in your repository:
+
+```yaml
+name: Fork branch cleanup
+on:
+  push:
+    branches: [main] # your default branch
+permissions: {}
+jobs:
+  cleanup:
+    if: github.event.repository.fork
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: seunggabi/fork-branch-cleanup@v1
+        with:
+          token: ${{ github.token }}
+          only-repo: ${{ github.repository }}
+          require-setting: "true" # only forks that opted in
+          dry-run: "false"
+```
+
+It runs when a contributor syncs their fork, if Actions is enabled there.
 
 ## What it never deletes
 

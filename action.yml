@@ -14,6 +14,9 @@ inputs:
   exclude:
     description: Branch globs to keep, one per line.
     default: ""
+  require-setting:
+    description: Set to "true" to skip forks that have not enabled "Automatically delete head branches".
+    default: "false"
   dry-run:
     description: Only list branches. Set to "false" to delete.
     default: "true"
@@ -27,4 +30,5 @@ runs:
         LOGIN: ${{ inputs.login }}
         ONLY_REPO: ${{ inputs.only-repo }}
         EXCLUDE: ${{ inputs.exclude }}
+        REQUIRE_SETTING: ${{ inputs.require-setting }}
         DRY_RUN: ${{ inputs.dry-run }}
