@@ -20,7 +20,8 @@ on:
   schedule:
     - cron: "17 3 * * 1"
   workflow_dispatch:
-permissions: {}
+permissions:
+  actions: read # to see whether the first full cleanup is done
 jobs:
   cleanup:
     runs-on: ubuntu-latest
@@ -28,10 +29,13 @@ jobs:
       - uses: seunggabi/fork-branch-cleanup@v1
         with:
           token: ${{ secrets.FORK_CLEANUP_TOKEN }}
+          lookback-days: "30"
           # dry-run: "false"
 ```
 
 It only lists branches until you set `dry-run: "false"`. Check the job summary first.
+
+The first real cleanup always checks all your merged PRs. Later runs start 30 days before the last successful one, so nothing is missed even if the schedule stops for months. The overlap gives a branch that was skipped, for example because an open PR used it, another chance. A full check repeats about every 90 days, or when you change the settings.
 
 ## Inputs
 
@@ -41,6 +45,7 @@ It only lists branches until you set `dry-run: "false"`. Check the job summary f
 | `login` | repository owner | User whose merged PRs are checked |
 | `only-repo` | all forks | Limit to one fork, `owner/name` |
 | `exclude` | none | Branch globs to keep, one per line |
+| `lookback-days` | all | After the first full cleanup, only check PRs merged since N days before the last successful run. Needs `actions: read` |
 | `require-setting` | `"false"` | Set to `"true"` to skip forks that have not enabled "Automatically delete head branches", with a notice linking to the setting |
 | `dry-run` | `"true"` | Set to `"false"` to delete |
 

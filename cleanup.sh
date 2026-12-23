@@ -6,18 +6,26 @@ DRY_RUN="${DRY_RUN:-true}"
 ONLY_REPO="${ONLY_REPO:-}"
 EXCLUDE="${EXCLUDE:-}"
 REQUIRE_SETTING="${REQUIRE_SETTING:-false}"
+LOOKBACK_DAYS="${LOOKBACK_DAYS:-}"
 SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
 ZERO_OID=0000000000000000000000000000000000000000
 
 case "$DRY_RUN" in true|false) ;; *) echo "dry-run must be true or false" >&2; exit 2 ;; esac
 case "$REQUIRE_SETTING" in true|false) ;; *) echo "require-setting must be true or false" >&2; exit 2 ;; esac
+[[ "$LOOKBACK_DAYS" =~ ^[0-9]*$ ]] || { echo "lookback-days must be a whole number" >&2; exit 2; }
 LOGIN="${LOGIN:-$(gh api user --jq .login)}"
 
+PR_FIELDS='url headRefName headRefOid headRef{target{oid}}
+  headRepository{id nameWithOwner isFork isArchived deleteBranchOnMerge owner{login} defaultBranchRef{name}}'
+
 # shellcheck disable=SC2016
-LIST_QUERY='query($login:String!,$endCursor:String){user(login:$login){pullRequests(first:50,after:$endCursor,states:MERGED){
-  pageInfo{hasNextPage endCursor}
-  nodes{url headRefName headRefOid headRef{target{oid}}
-    headRepository{id nameWithOwner isFork isArchived deleteBranchOnMerge owner{login} defaultBranchRef{name}}}}}}'
+ALL_QUERY='query($login:String!,$endCursor:String){user(login:$login){
+  pullRequests(first:50,after:$endCursor,states:MERGED){pageInfo{hasNextPage endCursor} nodes{'"$PR_FIELDS"'}}}}'
+
+# shellcheck disable=SC2016
+RECENT_QUERY='query($search:String!,$endCursor:String){
+  search(query:$search,type:ISSUE,first:50,after:$endCursor){
+    pageInfo{hasNextPage endCursor} nodes{... on PullRequest{'"$PR_FIELDS"'}}}}'
 
 # shellcheck disable=SC2016
 CHECK_QUERY='query($id:ID!,$ref:String!,$branch:String!){node(id:$id){... on Repository{
@@ -31,7 +39,7 @@ DELETE_QUERY='mutation($id:ID!,$ref:GitRefname!,$before:GitObjectID!,$after:GitO
 
 # Own, non-archived forks where the branch still points at the commit that was merged.
 # shellcheck disable=SC2016
-CANDIDATES='[.[].data.user.pullRequests.nodes[]
+CANDIDATES='[.[].data | (.search // .user.pullRequests).nodes[]
   | select(.headRef != null and .headRepository != null)
   | select(.headRepository.isFork and (.headRepository.isArchived | not))
   | select((.headRepository.owner.login | ascii_downcase) == ($login | ascii_downcase))
@@ -64,10 +72,33 @@ blocker() {
       else empty end'
 }
 
-pages=$(gh api graphql --paginate -f login="$LOGIN" -f query="$LIST_QUERY")
+# Later runs start N days before the last successful cleanup, so a long pause leaves no gap.
+# Both dates come from artifacts. The "full" one expires, which makes a full check run again.
+# If either is missing or cannot be read, check everything.
+marker="fork-branch-cleanup-$(printf '%s\n' "$LOGIN" "$ONLY_REPO" "$EXCLUDE" "$REQUIRE_SETTING" | git hash-object --stdin | cut -c1-12)"
+last_marker() { # name
+  GH_TOKEN="${RUN_TOKEN:-}" gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$1" \
+    --jq '[.artifacts[] | select(.expired | not) | .created_at] | max // empty'
+}
+full=true
+if [[ -n "$LOOKBACK_DAYS" && -n "${GITHUB_REPOSITORY:-}" ]] &&
+  last_full=$(last_marker "$marker-full") && last_run=$(last_marker "$marker-run") &&
+  [[ -n "$last_full" && -n "$last_run" ]] &&
+  since=$(jq -rn --arg last "$last_run" --argjson days "$((10#$LOOKBACK_DAYS))" \
+    '$last | fromdate - $days * 86400 | strftime("%Y-%m-%d")'); then
+  full=false
+fi
+
+if [[ "$full" == false ]]; then
+  echo "Checking pull requests merged since $since"
+  pages=$(gh api graphql --paginate -f search="is:pr is:merged author:$LOGIN merged:>=$since" -f query="$RECENT_QUERY")
+else
+  echo "Checking all merged pull requests"
+  pages=$(gh api graphql --paginate -f login="$LOGIN" -f query="$ALL_QUERY")
+fi
 rows=$(jq -rs --arg login "$LOGIN" --arg only "$ONLY_REPO" "$CANDIDATES" <<< "$pages")
 
-ready=0 deleted=0 kept=0 failed=0
+ready=0 deleted=0 kept=0 failed=0 off=0
 printf '| Result | Branch | Pull request | Restore |\n|---|---|---|---|\n' >> "$SUMMARY"
 
 report() { # result repo branch oid url
@@ -87,7 +118,7 @@ while IFS=$'\t' read -r id repo branch oid url setting <&3; do
       notified+=" $repo "
       echo "::notice title=Fork branch cleanup is off::To delete merged branches from $repo, turn on 'Automatically delete head branches' at https://github.com/$repo/settings"
     fi
-    kept=$((kept + 1)); report "kept: setting is off" "$repo" "$branch" "$oid" "$url"; continue
+    off=$((off + 1)); kept=$((kept + 1)); report "kept: setting is off" "$repo" "$branch" "$oid" "$url"; continue
   fi
   if is_excluded "$branch"; then
     kept=$((kept + 1)); report "kept: excluded" "$repo" "$branch" "$oid" "$url"; continue
@@ -112,4 +143,8 @@ done 3<<< "$rows"
 
 total="would delete: $ready, deleted: $deleted, kept: $kept, failed: $failed"
 echo "$total"; printf '\n%s\n' "$total" >> "$SUMMARY"
+if [[ "$DRY_RUN" == false && -n "$LOOKBACK_DAYS" && "$failed" -eq 0 && "$off" -eq 0 ]]; then
+  echo "run-marker=$marker-run" >> "${GITHUB_OUTPUT:-/dev/null}"
+  if [[ "$full" == true ]]; then echo "full-marker=$marker-full" >> "${GITHUB_OUTPUT:-/dev/null}"; fi
+fi
 [[ "$failed" -eq 0 ]]

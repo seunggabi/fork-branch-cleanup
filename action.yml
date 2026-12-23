@@ -14,6 +14,9 @@ inputs:
   exclude:
     description: Branch globs to keep, one per line.
     default: ""
+  lookback-days:
+    description: After the first full cleanup, only check pull requests merged since N days before the last successful run. Empty means always check all.
+    default: ""
   require-setting:
     description: Set to "true" to skip forks that have not enabled "Automatically delete head branches".
     default: "false"
@@ -23,12 +26,31 @@ inputs:
 runs:
   using: composite
   steps:
-    - shell: bash
+    - id: cleanup
+      shell: bash
       run: '"$GITHUB_ACTION_PATH/cleanup.sh"'
       env:
         GH_TOKEN: ${{ inputs.token }}
+        RUN_TOKEN: ${{ github.token }}
         LOGIN: ${{ inputs.login }}
         ONLY_REPO: ${{ inputs.only-repo }}
         EXCLUDE: ${{ inputs.exclude }}
+        LOOKBACK_DAYS: ${{ inputs.lookback-days }}
         REQUIRE_SETTING: ${{ inputs.require-setting }}
         DRY_RUN: ${{ inputs.dry-run }}
+    # Remember when a cleanup succeeded, so later runs know where to start.
+    - if: steps.cleanup.outputs.run-marker != ''
+      shell: bash
+      run: date -u > "$RUNNER_TEMP/fork-branch-cleanup.txt"
+    - if: steps.cleanup.outputs.run-marker != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ steps.cleanup.outputs.run-marker }}
+        path: ${{ runner.temp }}/fork-branch-cleanup.txt
+        retention-days: 90
+    - if: steps.cleanup.outputs.full-marker != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ steps.cleanup.outputs.full-marker }}
+        path: ${{ runner.temp }}/fork-branch-cleanup.txt
+        retention-days: 90
